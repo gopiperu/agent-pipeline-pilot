@@ -1,0 +1,30 @@
+name: Setup - create agent labels
+
+on:
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  labels:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+        run: |
+          mk() { gh label create "$1" -R "$R" -c "$2" -d "$3" --force; }
+          mk "agent:queued"        0E8A16 "Approved for the agent; waiting for dispatcher"
+          mk "agent:designing"     1D76DB "Agent is writing the design doc"
+          mk "agent:design-review" FBCA04 "Design PR awaiting human review"
+          mk "agent:implementing"  1D76DB "Agent is implementing the approved design"
+          mk "agent:code-review"   FBCA04 "Implementation PR awaiting human review"
+          mk "agent:needs-info"    D93F0B "Agent needs clarification from a human"
+          mk "agent:blocked"       B60205 "Agent failed; human attention needed"
+          mk "agent:rejected"      5319E7 "Design rejected"
+          mk "agent:design"        C5DEF5 "PR type: design doc"
+          mk "agent:impl"          C5DEF5 "PR type: implementation"
+          mk "priority:p1"         B60205 "Priority 1"
+          mk "priority:p2"         D93F0B "Priority 2"
+          mk "priority:p3"         FBCA04 "Priority 3"

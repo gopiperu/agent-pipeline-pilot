@@ -1,0 +1,35 @@
+name: Agent task
+description: A well-scoped task the AI agent can design and implement
+title: "[Agent] "
+body:
+  - type: markdown
+    attributes:
+      value: Fill in every field. Vague tickets are sent back with `agent:needs-info`.
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options: [Bug, Small feature, Refactor, Tests]
+    validations: { required: true }
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / goal
+      description: What is wrong or missing, and why it matters.
+    validations: { required: true }
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce (bugs)
+      description: Exact inputs, expected result and actual result.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: A checklist. Each item must be testable.
+      placeholder: "- [ ] Given X, when Y, then Z"
+    validations: { required: true }
+  - type: textarea
+    id: hints
+    attributes:
+      label: Pointers (optional)

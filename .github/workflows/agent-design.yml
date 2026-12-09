@@ -1,0 +1,112 @@
+name: Agent - Stage 1 design
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  design:
+    if: github.event.label.name == 'agent:designing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: agent-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    env:
+      ISSUE: ${{ github.event.issue.number }}
+    steps:
+      - name: Get agent app token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+
+      - name: Prepare branch (deterministic)
+        run: |
+          git config user.name  "${{ vars.AGENT_BOT_LOGIN }}"
+          git config user.email "${{ secrets.AGENT_APP_ID }}+${{ vars.AGENT_BOT_LOGIN }}@users.noreply.github.com"
+          git switch -c "agent/design-${ISSUE}"
+          mkdir -p agent-output
+
+      - name: Claude writes the design doc
+        uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.app.outputs.token }}
+          allowed_bots: ${{ vars.AGENT_BOT_LOGIN }}
+          prompt: "/design-doc ${{ github.event.issue.number }}"
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 60
+            --allowedTools "Read,Glob,Grep,Write,Edit,Bash(gh issue view *),Bash(git add *),Bash(git commit *),Bash(git push origin agent/*),Bash(git status *),Bash(git diff *),Bash(git log *),Bash(ls *),Bash(mkdir -p agent-output)"
+
+      - name: Guard - only design files changed
+        run: |
+          CHANGED=$(git diff --name-only origin/main...HEAD)
+          echo "$CHANGED"
+          if [ -n "$CHANGED" ] && echo "$CHANGED" | grep -vqE '^docs/designs/'; then
+            echo "::error::Design stage modified files outside docs/designs/"; exit 1
+          fi
+
+      - name: Open design PR and update labels (deterministic)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          STATUS=$(jq -r '.status // "failed"' agent-output/result.json 2>/dev/null || echo failed)
+          if [ "$STATUS" = "needs-info" ]; then
+            QUESTIONS=$(jq -r '.questions[] | "- " + .' agent-output/result.json)
+            gh issue comment "$ISSUE" --body "I need more information before I can design this:
+
+          $QUESTIONS
+
+          Update the issue, then remove \`agent:needs-info\` and add \`agent:designing\` again."
+            gh issue edit "$ISSUE" --remove-label "agent:designing" --add-label "agent:needs-info"
+            exit 0
+          fi
+          if [ "$STATUS" != "designed" ]; then
+            echo "::error::Agent did not produce a design"; exit 1
+          fi
+          DOC=$(jq -r '.doc' agent-output/result.json)
+          SUMMARY=$(jq -r '.summary' agent-output/result.json)
+          RISK=$(jq -r '.risk' agent-output/result.json)
+          TITLE=$(gh issue view "$ISSUE" --json title -q .title)
+          gh pr create \
+            --base main --head "agent/design-${ISSUE}" \
+            --title "Design: ${TITLE} (#${ISSUE})" \
+            --label "agent:design" \
+            --body "## Design proposal for #${ISSUE}
+
+          **Risk:** ${RISK}
+
+          ${SUMMARY}
+
+          Read the full design: \`${DOC}\`
+
+          ### How to review
+          - **Approve:** merge this PR. The agent will then implement it.
+          - **Reject:** close this PR without merging.
+
+          Refs #${ISSUE}"
+          gh issue edit "$ISSUE" --remove-label "agent:designing" --add-label "agent:design-review"
+
+      - name: Mark blocked on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh issue edit "$ISSUE" --remove-label "agent:designing" --add-label "agent:blocked"
+          gh issue comment "$ISSUE" --body "Design stage failed. Run log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

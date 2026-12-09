@@ -1,0 +1,171 @@
+name: Agent - Stage 2 implement
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number to implement (design must already be on main)"
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  id-token: write
+  actions: read
+
+jobs:
+  resolve:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+       contains(github.event.pull_request.labels.*.name, 'agent:design'))
+    runs-on: ubuntu-latest
+    outputs:
+      issue: ${{ steps.n.outputs.issue }}
+    steps:
+      - id: n
+        run: |
+          if [ -n "${{ github.event.inputs.issue }}" ]; then
+            echo "issue=${{ github.event.inputs.issue }}" >> "$GITHUB_OUTPUT"
+          else
+            BRANCH="${{ github.event.pull_request.head.ref }}"
+            echo "issue=${BRANCH##*-}" >> "$GITHUB_OUTPUT"
+          fi
+
+  implement:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: agent-issue-${{ needs.resolve.outputs.issue }}
+      cancel-in-progress: false
+    env:
+      ISSUE: ${{ needs.resolve.outputs.issue }}
+    steps:
+      - name: Get agent app token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+
+      - name: Mark implementing
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh issue edit "$ISSUE" -R "$GITHUB_REPOSITORY" --remove-label "agent:design-review" --add-label "agent:implementing"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+
+      - name: Prepare branch (deterministic)
+        run: |
+          git config user.name  "${{ vars.AGENT_BOT_LOGIN }}"
+          git config user.email "${{ secrets.AGENT_APP_ID }}+${{ vars.AGENT_BOT_LOGIN }}@users.noreply.github.com"
+          ls docs/designs/${ISSUE}-*.md
+          git switch -c "agent/impl-${ISSUE}"
+          mkdir -p agent-output
+
+      - name: Install sf
+        run: npm install -g @salesforce/cli@latest
+
+      - name: Log in to Salesforce (JWT), then remove the key
+        env:
+          SF_JWT_KEY: ${{ secrets.SF_JWT_KEY }}
+        run: |
+          install -d -m 700 /tmp/sf-jwt
+          printf '%s\n' "$SF_JWT_KEY" > /tmp/sf-jwt/server.key
+          sf org login jwt --client-id "${{ secrets.SF_CONSUMER_KEY }}" \
+            --jwt-key-file /tmp/sf-jwt/server.key --username "${{ secrets.SF_USERNAME }}" \
+            --instance-url https://login.salesforce.com --alias pilot --set-default
+          rm -rf /tmp/sf-jwt
+
+      - name: Claude implements the design
+        uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SF_TARGET_ORG: pilot
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.app.outputs.token }}
+          allowed_bots: ${{ vars.AGENT_BOT_LOGIN }}
+          prompt: "/implement-design ${{ needs.resolve.outputs.issue }}"
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 120
+            --allowedTools "Read,Glob,Grep,Write,Edit,Task,Bash(./scripts/agent/verify.sh),Bash(./scripts/agent/run-tests.sh *),Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git add *),Bash(git commit *),Bash(git push origin agent/*),Bash(gh issue view *),Bash(ls *),Bash(mkdir -p agent-output)"
+
+      - name: Independent verification (deterministic)
+        env:
+          SF_TARGET_ORG: pilot
+        run: bash ./scripts/agent/verify.sh
+
+      - name: Guard - forbidden paths
+        run: |
+          if git diff --name-only origin/main...HEAD | grep -E '^(\.github/|scripts/|\.claude/|config/|\.forceignore|sfdx-project\.json)'; then
+            echo "::error::Implementation touched a forbidden path"; exit 1
+          fi
+
+      - name: Open implementation PR (deterministic)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          STATUS=$(jq -r '.status // "failed"' agent-output/result.json 2>/dev/null || echo failed)
+          [ "$STATUS" = "implemented" ] || { echo "::error::agent status=$STATUS"; exit 1; }
+          DOC=$(ls docs/designs/${ISSUE}-*.md)
+          TITLE=$(gh issue view "$ISSUE" --json title -q .title)
+          SUMMARY=$(jq -r '.summary' agent-output/result.json)
+          DEVIATIONS=$(jq -r '.deviations' agent-output/result.json)
+          NOTES=$(jq -r '.reviewer_notes' agent-output/result.json)
+          gh pr create \
+            --base main --head "agent/impl-${ISSUE}" \
+            --title "${TITLE} (#${ISSUE})" \
+            --label "agent:impl" \
+            --body "## Summary
+          ${SUMMARY}
+
+          ## Linked issue / design
+          Closes #${ISSUE}
+          Approved design: \`${DOC}\`
+
+          ## Deviations from design
+          ${DEVIATIONS}
+
+          ## Test evidence
+          - [x] \`./scripts/agent/verify.sh\` passed against the Salesforce org (validation only) in run ${{ github.run_id }}
+
+          ## Reviewer focus
+          ${NOTES}"
+          gh issue edit "$ISSUE" --remove-label "agent:implementing" --add-label "agent:code-review"
+
+      - name: Mark blocked on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh issue edit "$ISSUE" -R "$GITHUB_REPOSITORY" --remove-label "agent:implementing" --add-label "agent:blocked"
+          gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" --body "Implementation failed. Run log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+  rejected:
+    if: >
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged == false &&
+      contains(github.event.pull_request.labels.*.name, 'agent:design')
+    runs-on: ubuntu-latest
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          BRANCH="${{ github.event.pull_request.head.ref }}"
+          ISSUE="${BRANCH##*-}"
+          gh issue edit "$ISSUE" -R "$GITHUB_REPOSITORY" --remove-label "agent:design-review" --add-label "agent:rejected"
