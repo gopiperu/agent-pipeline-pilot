@@ -62,6 +62,53 @@ private class PilotInvoiceCalculatorTest {
     }
 
     @IsTest
+    static void invoiceTotalRejectsDiscountAbove100() {
+        List<PilotInvoiceCalculator.Line> lines = new List<PilotInvoiceCalculator.Line>{
+            new PilotInvoiceCalculator.Line(1, 100)
+        };
+        try {
+            PilotInvoiceCalculator.invoiceTotal(lines, 0, 150);
+            Assert.fail('expected an exception');
+        } catch (PilotInvoiceCalculator.InvoiceException e) {
+            Assert.isTrue(e.getMessage().contains('discountPct'));
+        }
+    }
+
+    @IsTest
+    static void invoiceTotalRejectsNegativeDiscount() {
+        List<PilotInvoiceCalculator.Line> lines = new List<PilotInvoiceCalculator.Line>{
+            new PilotInvoiceCalculator.Line(1, 100)
+        };
+        try {
+            PilotInvoiceCalculator.invoiceTotal(lines, 0, -10);
+            Assert.fail('expected an exception');
+        } catch (PilotInvoiceCalculator.InvoiceException e) {
+            Assert.isTrue(e.getMessage().contains('discountPct'));
+        }
+    }
+
+    @IsTest
+    static void invoiceTotalAllowsFullDiscount() {
+        List<PilotInvoiceCalculator.Line> lines = new List<PilotInvoiceCalculator.Line>{
+            new PilotInvoiceCalculator.Line(1, 100)
+        };
+        Assert.areEqual(0.00, PilotInvoiceCalculator.invoiceTotal(lines, 0, 100));
+    }
+
+    @IsTest
+    static void invoiceTotalRejectsDiscountJustAbove100() {
+        List<PilotInvoiceCalculator.Line> lines = new List<PilotInvoiceCalculator.Line>{
+            new PilotInvoiceCalculator.Line(1, 100)
+        };
+        try {
+            PilotInvoiceCalculator.invoiceTotal(lines, 0, 100.01);
+            Assert.fail('expected an exception');
+        } catch (PilotInvoiceCalculator.InvoiceException e) {
+            Assert.isTrue(e.getMessage().contains('discountPct'));
+        }
+    }
+
+    @IsTest
     static void formatMoneyUsesTwoDecimals() {
         Assert.areEqual('USD 10.50', PilotInvoiceCalculator.formatMoney(10.5, 'usd'));
     }

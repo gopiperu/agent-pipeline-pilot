@@ -28,10 +28,15 @@ public with sharing class PilotInvoiceCalculator {
     /**
      * Invoice total: sum of lines, minus a percentage discount, plus tax on the
      * discounted amount. Rounded to 2 decimal places.
+     * discountPct must be between 0 and 100 (inclusive); null means no discount.
+     * Throws InvoiceException if discountPct is outside that range.
      */
     public static Decimal invoiceTotal(List<Line> lines, Decimal taxRatePct, Decimal discountPct) {
         if (lines == null) {
             throw new InvoiceException('lines are required');
+        }
+        if (discountPct != null && (discountPct < 0 || discountPct > 100)) {
+            throw new InvoiceException('discountPct must be between 0 and 100');
         }
         Decimal subtotal = 0;
         for (Line l : lines) {
